@@ -491,16 +491,45 @@ function deriveDebitCredit(amount) {
     : { debit: null, credit: Math.abs(n) };
 }
 
+// ── Header-based column mapping (new CSV format) with old-format fallback ──
+// New format:  "Transaction Date","Description","Amount","Balance"
+// Old format:  Date, Amount, Description, Balance (no header row)
+function resolveCsvColumns(headerRow) {
+  const headers = (headerRow || []).map((h) => String(h || "").trim());
+  const matchIndex = (re) => headers.findIndex((h) => re.test(h));
+
+  const dateIdx = matchIndex(/date/i);
+  const descIdx = matchIndex(/description|narration/i);
+  const amountIdx = matchIndex(/amount/i);
+  const balanceIdx = matchIndex(/balance/i);
+
+  return {
+    dateIdx: dateIdx !== -1 ? dateIdx : 0,
+    descIdx: descIdx !== -1 ? descIdx : 1,
+    amountIdx: amountIdx !== -1 ? amountIdx : 2,
+    balanceIdx, // -1 means the column is absent
+  };
+}
+
 // ── CSV upload: duplicate check শুধু STAGING থেকে ──
 export async function processCsvToStaging(csvText, userId) {
   const rows = parseCSV(csvText);
   let dataRows = rows;
+
+  // old format defaults (headerless)
+  let dateIdx = 0;
+  let amountIdx = 1;
+  let descIdx = 2;
+  let balanceIdx = 3;
+
   if (
     rows[0] &&
     rows[0].some((c) =>
       /date|amount|debit|credit|description|balance|narration/i.test(c),
     )
   ) {
+    // new format: header row present — map columns by name
+    ({ dateIdx, descIdx, amountIdx, balanceIdx } = resolveCsvColumns(rows[0]));
     dataRows = rows.slice(1);
   }
 
@@ -523,10 +552,10 @@ export async function processCsvToStaging(csvText, userId) {
   const processed = [];
   for (const row of dataRows) {
     if (row.length < 3) continue;
-    const dateStr = row[0];
-    const amountStr = row[1];
-    const desc = row[2];
-    const balanceStr = row[3] || null;
+    const dateStr = row[dateIdx];
+    const amountStr = row[amountIdx];
+    const desc = row[descIdx];
+    const balanceStr = balanceIdx >= 0 ? (row[balanceIdx] ?? null) : null;
 
     const txnDate = parseDate(dateStr);
     const amount = parseAmount(amountStr);
@@ -549,7 +578,10 @@ export async function processCsvToStaging(csvText, userId) {
       txnDate,
       amount,
       description: desc || "",
-      balance: balanceStr !== null ? parseAmount(balanceStr) : null,
+      balance:
+        balanceStr !== null && String(balanceStr).trim() !== ""
+          ? parseAmount(balanceStr)
+          : null,
       category,
       matchedAddress: matchedProject ? matchedProject.fullAddress : null,
       contractorId: matchedContractor ? matchedContractor.contractorId : null,
